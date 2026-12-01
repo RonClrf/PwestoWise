@@ -6,7 +6,7 @@ PwestoWise helps outdoor vendors in the Philippines answer a practical question:
 
 ## Run locally
 
-Install PHP 8.3 or newer with cURL, PDO SQLite, and the Composer-required extensions. You also need Composer 2 and Node.js 20.19+ on the 20.x line or Node.js 22.12+. From the folder containing `artisan`, run the following in PowerShell on a fresh checkout:
+Install PHP 8.4.1 or newer with cURL, PDO SQLite, and the Composer-required extensions. You also need Composer 2 and Node.js 20.19+ on the 20.x line or Node.js 22.12+. From the folder containing `artisan`, run the following in PowerShell on a fresh checkout:
 
 ```powershell
 composer install
