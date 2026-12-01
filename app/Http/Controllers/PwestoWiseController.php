@@ -8,13 +8,16 @@ use App\Services\VendorForecastPlanner;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
 use Throwable;
 
 class PwestoWiseController extends Controller
 {
-    private function pageData(PsgcService $psgc, array $extras = []): array
+    private function pageData(PsgcService $psgc, array $extras = [], ?CarbonImmutable $today = null): array
     {
+        $today ??= CarbonImmutable::today('Asia/Manila');
         try {
             $provinces = $psgc->provinces();
             $notice = null;
@@ -34,9 +37,9 @@ class PwestoWiseController extends Controller
             'alternative' => null,
             'location' => null,
             'comparison' => null,
-            'defaultDate' => CarbonImmutable::now('Asia/Manila')->addDay()->toDateString(),
-            'minimumDate' => CarbonImmutable::now('Asia/Manila')->toDateString(),
-            'maximumDate' => CarbonImmutable::now('Asia/Manila')->addDays(6)->toDateString(),
+            'defaultDate' => $today->addDay()->toDateString(),
+            'minimumDate' => $today->toDateString(),
+            'maximumDate' => $today->addDays(6)->toDateString(),
         ], $extras);
     }
 
@@ -67,8 +70,6 @@ class PwestoWiseController extends Controller
         $data = $request->validate([
             'province_code' => ['required', 'string', 'regex:/^[0-9]{4,12}$/'],
             'city_code' => ['required', 'string', 'regex:/^[0-9]{4,12}$/'],
-            'compare_province_code' => ['nullable', 'string', 'regex:/^[0-9]{4,12}$/'],
-            'compare_city_code' => ['nullable', 'string', 'regex:/^[0-9]{4,12}$/', 'different:city_code'],
             'business_type' => ['required', 'in:food,clothing,produce,general'],
             'market_date' => ['required', 'date_format:Y-m-d', 'after_or_equal:'.$today->toDateString(),
                 'before_or_equal:'.$today->addDays(6)->toDateString()],
@@ -83,7 +84,7 @@ class PwestoWiseController extends Controller
             $start = (int) $data['open_hour'];
             $end = (int) $data['close_hour'];
             if ($end - $start < 2 || $end - $start > 12) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'close_hour' => 'Choose an operating period between 2 and 12 hours.',
                 ]);
             }
@@ -91,35 +92,47 @@ class PwestoWiseController extends Controller
             $start = (int) $data['earliest_hour'];
             $end = (int) $data['latest_hour'];
             if ($end - $start < (int) $data['duration_hours']) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+                throw ValidationException::withMessages([
                     'duration_hours' => 'Your available hours must fit the requested operating duration.',
                 ]);
             }
         }
 
-        // Do not recommend hours that have already passed today (Asia/Manila).
+        $earliest = 6;
         if ($data['market_date'] === $today->toDateString()) {
-            $nextHour = $today->minute === 0 && $today->second === 0
-                ? $today->hour : $today->hour + 1;
-            if ($data['schedule_mode'] === 'fixed' && $start < $nextHour) {
-                throw \Illuminate\Validation\ValidationException::withMessages([
+            $earliest = max($earliest, $today->hour + (int) ! $today->equalTo($today->startOfHour()));
+            if ($data['schedule_mode'] === 'fixed' && $start < $earliest) {
+                throw ValidationException::withMessages([
                     'open_hour' => 'Today’s starting hour has already passed. Choose a future time or a different date.',
                 ]);
             }
             if ($data['schedule_mode'] === 'flexible') {
-                $start = max($start, $nextHour);
+                $start = max($start, $earliest);
                 if ($end - $start < (int) $data['duration_hours']) {
-                    throw \Illuminate\Validation\ValidationException::withMessages([
+                    throw ValidationException::withMessages([
                         'earliest_hour' => 'Not enough future hours remain today for that duration. Choose tomorrow instead.',
                     ]);
                 }
             }
         }
 
-        if (!empty($data['compare_city_code'])) {
+        $comparison = Validator::make($request->only('compare_province_code', 'compare_city_code') + ['city_code' => $data['city_code']], [
+            'compare_province_code' => ['nullable', 'string', 'regex:/^[0-9]{4,12}$/'],
+            'compare_city_code' => ['nullable', 'string', 'regex:/^[0-9]{4,12}$/', 'different:city_code'],
+        ]);
+        $comparisonInvalid = $comparison->fails();
+        if (! $comparisonInvalid) {
+            $data += $comparison->validated();
+        }
+        if (! empty($data['compare_city_code'])) {
             $data['compare_province_code'] ??= $data['province_code'];
         }
-        $view = $this->pageData($psgc, ['selected' => $data]);
+        $view = $this->pageData($psgc, [
+            'selected' => $data,
+            'compareNotice' => $comparisonInvalid
+                ? 'Your main forecast is ready. Choose a valid, different municipality to compare.'
+                : null,
+        ], $today);
         if ($view['notice']) {
             return view('pwestowise.index', $view);
         }
@@ -136,23 +149,16 @@ class PwestoWiseController extends Controller
                 return view('pwestowise.index', $view);
             }
             $view['location'] = $city['name'].', '.$province['name'];
-            $coordinates = $weather->resolveLocality($city['name'], $province['name']);
+            $coordinates = $weather->resolveLocality($city, $province);
             if (!$coordinates) {
-                $view['notice'] = 'Open-Meteo could not confidently locate this municipality. Try another location.';
+                $view['notice'] = 'Open-Meteo could not confidently locate this municipality. Its name or administrative details may be ambiguous. Choose another location.';
                 return view('pwestowise.index', $view);
             }
             $forecast = $weather->hourlyForecast($coordinates['latitude'], $coordinates['longitude']);
 
             if ($data['schedule_mode'] === 'fixed') {
-                $view['result'] = $planner->analyze($forecast, $data['market_date'], $start, $end, $data['business_type']);
-                $options = $planner->bestFlexible($forecast, $data['market_date'], $end - $start,
-                    $data['market_date'] === $today->toDateString() ? max(6, $today->hour + 1) : 6,
-                    22, $data['business_type']);
-                $better = $options['best'];
-                if ($view['result'] && $better && $better['open_hour'] !== $start
-                    && round($view['result']['avg_score'] - $better['avg_score'], 1) >= 5.0) {
-                    $view['alternative'] = $better;
-                }
+                $view = array_replace($view, $planner->fixed($forecast, $data['market_date'], $start, $end,
+                    $earliest, 22, $data['business_type']));
             } else {
                 $options = $planner->bestFlexible($forecast, $data['market_date'],
                     (int) $data['duration_hours'], $start, $end, $data['business_type']);
@@ -196,7 +202,7 @@ class PwestoWiseController extends Controller
                 $view['compareNotice'] = 'Choose a city or municipality in the comparison province.';
                 return $view;
             }
-            $coordinates = $weather->resolveLocality($city['name'], $province['name']);
+            $coordinates = $weather->resolveLocality($city, $province);
             if (!$coordinates) {
                 $view['compareNotice'] = 'Open-Meteo could not confidently locate the comparison municipality.';
                 return $view;
@@ -211,6 +217,7 @@ class PwestoWiseController extends Controller
             $view['comparison'] = [
                 'name' => $city['name'].', '.$province['name'],
                 'forecast' => $other,
+                'scores' => $planner->comparisonScores($view['result'], $other),
             ];
         } catch (Throwable $e) {
             report($e);

@@ -121,4 +121,54 @@ class VendorForecastPlannerTest extends TestCase
         $this->assertSame(2.0, $after['rain_total']);
         $this->assertCount(10, $after['rows']);
     }
+
+    public function test_known_heavy_rain_still_prompts_preparation_with_partial_amounts(): void
+    {
+        $data = $this->fixture();
+        $data['precipitation_probability'] = array_fill(0, 24, 10);
+        $data['precipitation'] = [8 => 6.0, 9 => null];
+
+        $result = (new VendorForecastPlanner)->analyze($data, '2026-12-02', 7, 9, 'food');
+
+        $this->assertFalse($result['uses_rain_amount']);
+        $this->assertNull($result['rain_total']);
+        $this->assertSame(6.0, $result['rows'][0]['precipitation']);
+        $this->assertNull($result['rows'][1]['precipitation']);
+        $this->assertCount(1, $result['flagged']);
+        $this->assertStringContainsString('heavy expected rainfall', $result['advice'][0]);
+    }
+
+    public function test_both_locations_use_one_scoring_basis_when_amounts_are_incomplete(): void
+    {
+        $planner = new VendorForecastPlanner;
+        $data = $this->fixture();
+        $unavailable = $planner->analyze($data, '2026-12-02', 7, 17, 'food');
+        $data['precipitation'] = array_fill(0, 24, 0);
+        $dry = $planner->analyze($data, '2026-12-02', 7, 17, 'food');
+
+        $this->assertSame(0.0, $dry['rain_total']);
+        $this->assertNotSame($dry['avg_score'], $unavailable['avg_score']);
+        $this->assertSame([
+            'uses_rain_amount' => false, 'primary' => $unavailable['avg_score'], 'other' => $unavailable['avg_score'],
+        ], $planner->comparisonScores($dry, $unavailable));
+        $this->assertTrue($planner->comparisonScores($dry, $dry)['uses_rain_amount']);
+    }
+
+    public function test_eight_hour_windows_are_ranked_on_a_common_basis(): void
+    {
+        $data = $this->fixture();
+        $data['precipitation_probability'] = array_fill(0, 24, 80);
+        $data['precipitation'] = array_fill(0, 24, 0);
+        $data['precipitation'][8] = null;
+
+        $options = (new VendorForecastPlanner)->bestFlexible($data, '2026-12-02', 8, 7, 17, 'general');
+
+        $this->assertSame(3, $options['candidate_count']);
+        $this->assertSame('07:00', $options['best']['from']);
+        $this->assertSame('15:00', $options['best']['to']);
+        $this->assertSame('08:00', $options['backup']['from']);
+        $this->assertFalse($options['best']['uses_rain_amount']);
+        $this->assertFalse($options['backup']['uses_rain_amount']);
+        $this->assertEquals($options['best']['avg_score'], $options['backup']['avg_score']);
+    }
 }

@@ -1,5 +1,3 @@
-import './bootstrap';
-
 const form = document.getElementById('planner-form');
 if (form) {
     const province = form.querySelector('#province_code');
@@ -13,7 +11,7 @@ if (form) {
     const hoursFeedback = form.querySelector('#hours-feedback');
     const errorBox = form.querySelector('#form-inline-error');
     const submit = form.querySelector('#submit-plan');
-    const submitLabel = submit?.innerHTML ?? '';
+    const submitLabel = submit.cloneNode(true);
 
     const showInlineError = (message) => {
         errorBox.textContent = message;
@@ -30,41 +28,45 @@ if (form) {
         }
     };
 
-    function setupMunicipalities(provinceSelect, citySelect, feedback, selectedCity) {
+    function setupMunicipalities(provinceSelect, citySelect, feedback, selectedCity, required = false) {
         let pending;
         const initialHint = feedback.textContent;
 
         async function loadMunicipalities(selection = '') {
             pending?.abort();
+            pending = null;
             const provinceCode = provinceSelect.value;
             citySelect.disabled = true;
-            citySelect.required = Boolean(provinceCode);
+            citySelect.required = required;
             citySelect.setAttribute('aria-busy', String(Boolean(provinceCode)));
             fillOptions(citySelect, [], provinceCode ? 'Loading municipalities…' : 'Select province first');
             feedback.className = 'field-hint';
             feedback.textContent = provinceCode ? 'Loading cities and municipalities…' : initialHint;
             if (!provinceCode) return;
 
-            pending = new AbortController();
-            const {signal} = pending;
+            const controller = new AbortController();
+            pending = controller;
+            const {signal} = controller;
+            const timeout = window.setTimeout(() => controller.abort(), 16000);
             try {
                 const endpoint = form.dataset.citiesUrl.replace('__CODE__', encodeURIComponent(provinceCode));
                 const response = await fetch(endpoint, {headers: {'Accept': 'application/json'}, signal});
                 const payload = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(payload.message || 'Could not load Philippine localities.');
-                if (signal.aborted) return;
+                if (pending !== controller) return;
                 const cities = Array.isArray(payload.cities) ? payload.cities : [];
                 fillOptions(citySelect, cities, 'Choose a city / municipality', selection);
                 citySelect.disabled = cities.length === 0;
                 feedback.textContent = cities.length ? '' : 'No municipalities were found. Please choose another province.';
                 feedback.className = cities.length ? 'field-hint' : 'field-hint warning';
             } catch (error) {
-                if (signal.aborted) return;
+                if (pending !== controller) return;
                 fillOptions(citySelect, [], 'Municipalities unavailable');
-                feedback.textContent = error.message || 'Location service temporarily unavailable.';
+                feedback.textContent = signal.aborted ? 'Municipality lookup timed out. Select the province again to retry.' : error.message;
                 feedback.className = 'field-hint warning';
             } finally {
-                if (!signal.aborted) citySelect.setAttribute('aria-busy', 'false');
+                window.clearTimeout(timeout);
+                if (pending === controller) citySelect.setAttribute('aria-busy', 'false');
             }
         }
 
@@ -119,7 +121,7 @@ if (form) {
         }
     };
 
-    setupMunicipalities(province, city, form.querySelector('#city-feedback'), form.dataset.currentCity);
+    setupMunicipalities(province, city, form.querySelector('#city-feedback'), form.dataset.currentCity, true);
     setupMunicipalities(compareProvince, compare, form.querySelector('#compare-city-feedback'), form.dataset.currentCompare);
     for (const input of form.querySelectorAll('input[name="schedule_mode"]')) input.addEventListener('change', updateMode);
     for (const input of form.querySelectorAll('#fixed-fields select, #flexible-fields select')) input.addEventListener('change', () => validateSchedule(false));
@@ -137,32 +139,17 @@ if (form) {
             showInlineError('Choose a valid municipality. If the list is loading, please try again.');
             return;
         }
-        if (compare.getAttribute('aria-busy') === 'true') {
-            event.preventDefault();
-            showInlineError('Comparison municipalities are loading. Wait for the list or select No comparison.');
-            return;
-        }
-        if (compare.value && compare.value === city.value) {
-            event.preventDefault();
-            showInlineError('For comparison, choose a different municipality.');
-            compare.focus();
-            return;
-        }
         if (!validateSchedule(true)) {
             event.preventDefault();
             return;
         }
         if (!form.checkValidity()) return;
-        if (submit) {
-            submit.disabled = true;
-            submit.textContent = 'Checking weather forecasts…';
-        }
+        submit.disabled = true;
+        submit.textContent = 'Checking weather forecasts…';
     });
     window.addEventListener('pageshow', () => {
-        if (submit) {
-            submit.disabled = false;
-            submit.innerHTML = submitLabel;
-        }
+        submit.disabled = false;
+        submit.replaceChildren(...submitLabel.cloneNode(true).childNodes);
     });
 }
 
@@ -202,8 +189,14 @@ const printButton = document.getElementById('print-plan');
 printButton?.addEventListener('click', () => window.print());
 
 const copyButton = document.getElementById('copy-plan');
+const copyLabel = copyButton?.textContent;
+let copyReset;
+let copying = false;
+
 copyButton?.addEventListener('click', async () => {
-    const original = copyButton.textContent;
+    if (copying) return;
+    copying = true;
+    window.clearTimeout(copyReset);
     try {
         // Clipboard API works on localhost and HTTPS; provide a selection-based fallback.
         if (navigator.clipboard && window.isSecureContext) {
@@ -214,15 +207,18 @@ copyButton?.addEventListener('click', async () => {
             temp.style.position = 'fixed';
             temp.style.opacity = '0';
             document.body.appendChild(temp);
-            temp.select();
-            const copied = document.execCommand('copy');
-            temp.remove();
-            if (!copied) throw new Error('Copy unavailable');
+            try {
+                temp.select();
+                if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+            } finally {
+                temp.remove();
+            }
         }
         copyButton.textContent = '✓ Copied!';
-        window.setTimeout(() => { copyButton.textContent = original; }, 2400);
     } catch {
         copyButton.textContent = 'Copy unavailable';
-        window.setTimeout(() => { copyButton.textContent = original; }, 2400);
+    } finally {
+        copying = false;
+        copyReset = window.setTimeout(() => { copyButton.textContent = copyLabel; }, 2400);
     }
 });

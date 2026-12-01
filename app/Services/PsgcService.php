@@ -3,25 +3,27 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
+use InvalidArgumentException;
 use RuntimeException;
 
 class PsgcService
 {
+    public function __construct(private readonly ExternalHttp $http) {}
+
     public function provinces(): array
     {
-        return $this->getList('provinces', 'psgc:v2:provinces');
+        return $this->getList('provinces', 'psgc:v3:provinces');
     }
 
     public function citiesForProvince(string $provinceCode): array
     {
-        // Validate parenthood before querying nested PSGC data.
-        if (!$this->findByCode($this->provinces(), $provinceCode)) {
-            throw new \InvalidArgumentException('The selected province is not on the PSGC list.');
+        if (! $this->findByCode($this->provinces(), $provinceCode)) {
+            throw new InvalidArgumentException('The selected province is not on the PSGC list.');
         }
 
         return $this->getList(
             'provinces/'.rawurlencode($provinceCode).'/cities-municipalities',
-            'psgc:v2:province:'.$provinceCode.':cities'
+            'psgc:v3:province:'.$provinceCode.':cities'
         );
     }
 
@@ -58,9 +60,7 @@ class PsgcService
     {
         return Cache::remember($cacheKey, now()->addDay(), function () use ($endpoint) {
             $url = rtrim(config('services.psgc.base_url'), '/').'/'.$endpoint;
-            $response = ExternalHttp::client()->get($url);
-            $response->throw();
-            $payload = $response->json();
+            $payload = $this->http->get($url)->json();
 
             if (!is_array($payload)) {
                 throw new RuntimeException('PSGC returned an unexpected place list.');
@@ -72,13 +72,29 @@ class PsgcService
                 throw new RuntimeException('PSGC returned an unexpected place list.');
             }
 
-            $valid = array_values(array_filter($items, fn ($item) => is_array($item)
-                && isset($item['code'], $item['name'])));
+            if ($endpoint === 'provinces' && $items === []) {
+                throw new RuntimeException('PSGC returned an empty province list.');
+            }
 
-            return array_map(static function (array $item): array {
-                $item['name'] = self::cleanPlaceName((string) $item['name']);
-                return $item;
-            }, $valid);
+            $places = [];
+            foreach ($items as $item) {
+                if (! is_array($item) || ! is_string($item['code'] ?? null)
+                    || ! preg_match('/\A[0-9]{4,12}\z/', $item['code'])
+                    || ! is_string($item['name'] ?? null) || trim($item['name']) === ''
+                    || (isset($item['region']) && ! is_string($item['region']))
+                    || (isset($item['province']) && ! is_string($item['province']))
+                    || isset($places[$item['code']])) {
+                    throw new RuntimeException('PSGC returned an invalid or duplicate place.');
+                }
+                $places[$item['code']] = array_filter([
+                    'code' => $item['code'],
+                    'name' => self::cleanPlaceName($item['name']),
+                    'region' => is_string($item['region'] ?? null) ? self::cleanPlaceName($item['region']) : null,
+                    'province' => is_string($item['province'] ?? null) ? self::cleanPlaceName($item['province']) : null,
+                ], static fn ($value) => $value !== null);
+            }
+
+            return array_values($places);
         });
     }
 }

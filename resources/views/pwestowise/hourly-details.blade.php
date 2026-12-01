@@ -51,7 +51,7 @@
                                 {{ round($row['rain']) }}%
                             </div>
                         </td>
-                        <td>{{ $row['precipitation'] === null ? '—' : number_format($row['precipitation'], 1).' mm' }}</td>
+                        <td>{{ $row['precipitation'] === null ? 'Unavailable' : number_format($row['precipitation'], 1).' mm' }}</td>
                         <td>{{ round($row['gust']) }} km/h</td>
                         <td>{{ number_format($row['feels'], 1) }}°C</td>
                         <td><span class="exposure-tag {{ $row['level'] }}">{{ ucfirst($row['level']) }}</span></td>

@@ -1,3 +1,9 @@
+@php
+    $formValue = static function (string $field, string|int $default = '') use ($selected) {
+        $value = request()->old($field, $selected[$field] ?? $default);
+        return is_int($value) || (is_string($value) && strlen($value) <= 64) ? $value : $default;
+    };
+@endphp
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -66,17 +72,17 @@
         <div class="planner-layout">
             <form action="{{ route('pwestowise.plan') }}#forecast-results" method="post" class="planner-form panel" id="planner-form"
                   data-cities-url="{{ route('pwestowise.cities', ['province' => '__CODE__']) }}"
-                  data-current-city="{{ old('city_code', $selected['city_code'] ?? '') }}"
-                  data-current-compare="{{ old('compare_city_code', $selected['compare_city_code'] ?? '') }}">
+                  data-current-city="{{ $formValue('city_code') }}"
+                  data-current-compare="{{ $formValue('compare_city_code') }}">
                 @csrf
                 <div class="panel-heading-row"><span class="step-disc">01</span><div><h3>Tell us about your stall</h3><p>We'll personalize the forecast based on your plans.</p></div></div>
                 <div class="field-grid">
                     <div class="form-field"><label for="business_type">What do you sell?</label><select name="business_type" id="business_type" required>
                         @foreach (['food' => '🍜 Food & drinks', 'clothing' => '👕 Clothing & accessories', 'produce' => '🥬 Fruits & vegetables', 'general' => '📦 General merchandise'] as $value => $label)
-                            <option value="{{ $value }}" @selected(old('business_type', $selected['business_type'] ?? 'food') === $value)>{{ $label }}</option>
+                            <option value="{{ $value }}" @selected($formValue('business_type', 'food') === $value)>{{ $label }}</option>
                         @endforeach
                     </select></div>
-                    <div class="form-field"><label for="market_date">Market date</label><input type="date" name="market_date" id="market_date" min="{{ $minimumDate }}" max="{{ $maximumDate }}" required value="{{ old('market_date', $selected['market_date'] ?? $defaultDate) }}"></div>
+                    <div class="form-field"><label for="market_date">Market date</label><input type="date" name="market_date" id="market_date" min="{{ $minimumDate }}" max="{{ $maximumDate }}" required value="{{ $formValue('market_date', $defaultDate) }}"></div>
                 </div>
                 <div class="date-shortcuts" role="group" aria-label="Quick date selection">
                     <button type="button" class="date-chip" data-date="{{ $minimumDate }}">Today</button>
@@ -87,12 +93,12 @@
                 <div class="field-grid">
                     <div class="form-field"><label for="province_code">Province</label><select name="province_code" id="province_code" required><option value="">Choose a province</option>
                         @foreach ($provinces as $province)
-                            <option value="{{ $province['code'] }}" @selected((string) old('province_code', $selected['province_code'] ?? '') === (string) $province['code'])>{{ $province['name'] }}</option>
+                            <option value="{{ $province['code'] }}" @selected((string) $formValue('province_code') === (string) $province['code'])>{{ $province['name'] }}</option>
                         @endforeach
                     </select></div>
                     <div class="form-field"><label for="city_code">City or municipality</label><select name="city_code" id="city_code" required {{ $provinces === [] ? 'disabled' : '' }}><option value="">Select province first</option>
                         @foreach ($cities as $city)
-                            <option value="{{ $city['code'] }}" @selected((string) old('city_code', $selected['city_code'] ?? '') === (string) $city['code'])>{{ $city['name'] }}</option>
+                            <option value="{{ $city['code'] }}" @selected((string) $formValue('city_code') === (string) $city['code'])>{{ $city['name'] }}</option>
                         @endforeach
                     </select></div>
                 </div>
@@ -101,38 +107,38 @@
                 <div class="form-divider"></div>
                 <div class="panel-heading-row"><span class="step-disc">02</span><div><h3>Choose your operating hours</h3><p>Check your usual shift, or let PwestoWise compare possible schedules.</p></div></div>
                 <div class="mode-grid" role="group" aria-label="Operating schedule mode">
-                    <label class="mode-choice"><input type="radio" name="schedule_mode" value="fixed" @checked(old('schedule_mode', $selected['schedule_mode'] ?? 'fixed') === 'fixed')><span><span class="mode-symbol">◷</span><strong>Fixed hours</strong><small>I have a set opening and closing time</small></span></label>
-                    <label class="mode-choice"><input type="radio" name="schedule_mode" value="flexible" @checked(old('schedule_mode', $selected['schedule_mode'] ?? 'fixed') === 'flexible')><span><span class="mode-symbol">✦</span><strong>Find better hours</strong><small>I can adjust my opening time</small></span></label>
+                    <label class="mode-choice"><input type="radio" name="schedule_mode" value="fixed" @checked($formValue('schedule_mode', 'fixed') === 'fixed')><span><span class="mode-symbol">◷</span><strong>Fixed hours</strong><small>I have a set opening and closing time</small></span></label>
+                    <label class="mode-choice"><input type="radio" name="schedule_mode" value="flexible" @checked($formValue('schedule_mode', 'fixed') === 'flexible')><span><span class="mode-symbol">✦</span><strong>Find better hours</strong><small>I can adjust my opening time</small></span></label>
                 </div>
                 <div id="fixed-fields" class="field-grid">
-                    <div class="form-field"><label for="open_hour">Opening time</label><select name="open_hour" id="open_hour">@for ($h=6;$h<=20;$h++)<option value="{{ $h }}" @selected((int) old('open_hour', $selected['open_hour'] ?? 7) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
-                    <div class="form-field"><label for="close_hour">Closing time</label><select name="close_hour" id="close_hour">@for ($h=8;$h<=22;$h++)<option value="{{ $h }}" @selected((int) old('close_hour', $selected['close_hour'] ?? 17) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
+                    <div class="form-field"><label for="open_hour">Opening time</label><select name="open_hour" id="open_hour">@for ($h=6;$h<=20;$h++)<option value="{{ $h }}" @selected((int) $formValue('open_hour', 7) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
+                    <div class="form-field"><label for="close_hour">Closing time</label><select name="close_hour" id="close_hour">@for ($h=8;$h<=22;$h++)<option value="{{ $h }}" @selected((int) $formValue('close_hour', 17) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
                 </div>
                 <div id="flexible-fields" class="field-grid" hidden>
-                    <div class="form-field"><label for="duration_hours">Hours you want to operate</label><select name="duration_hours" id="duration_hours">@for ($h=2;$h<=12;$h++)<option value="{{ $h }}" @selected((int) old('duration_hours', $selected['duration_hours'] ?? 10) === $h)>{{ $h }} hours</option>@endfor</select></div>
-                    <div class="form-field"><label for="earliest_hour">Earliest possible opening</label><select name="earliest_hour" id="earliest_hour">@for ($h=6;$h<=20;$h++)<option value="{{ $h }}" @selected((int) old('earliest_hour', $selected['earliest_hour'] ?? 6) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
-                    <div class="form-field"><label for="latest_hour">Latest possible closing</label><select name="latest_hour" id="latest_hour">@for ($h=8;$h<=22;$h++)<option value="{{ $h }}" @selected((int) old('latest_hour', $selected['latest_hour'] ?? 22) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
+                    <div class="form-field"><label for="duration_hours">Hours you want to operate</label><select name="duration_hours" id="duration_hours">@for ($h=2;$h<=12;$h++)<option value="{{ $h }}" @selected((int) $formValue('duration_hours', 10) === $h)>{{ $h }} hours</option>@endfor</select></div>
+                    <div class="form-field"><label for="earliest_hour">Earliest possible opening</label><select name="earliest_hour" id="earliest_hour">@for ($h=6;$h<=20;$h++)<option value="{{ $h }}" @selected((int) $formValue('earliest_hour', 6) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
+                    <div class="form-field"><label for="latest_hour">Latest possible closing</label><select name="latest_hour" id="latest_hour">@for ($h=8;$h<=22;$h++)<option value="{{ $h }}" @selected((int) $formValue('latest_hour', 22) === $h)>{{ sprintf('%02d:00', $h) }}</option>@endfor</select></div>
                 </div>
                 <div id="hours-feedback" class="field-hint" role="status" aria-live="polite">Your selected hours will be checked one by one.</div>
 
                 <div class="form-divider"></div>
-                <div class="panel-heading-row" id="compare-form"><span class="step-disc">03</span><div><h3>Compare another place <span class="optional-pill">Optional</span></h3><p>Choose a second city or municipality in any province to compare the weather for the same hours.</p></div></div>
+                <div class="panel-heading-row" id="compare-form"><span class="step-disc">03</span><div><h3>Compare another place <span class="optional-pill">Optional</span></h3><p>Choose a second municipality to compare the same hours. You can get your primary forecast with this section blank.</p></div></div>
                 <div class="field-grid">
                     <div class="form-field">
                         <label for="compare_province_code">Comparison province</label>
                         <select name="compare_province_code" id="compare_province_code">
                             <option value="">No comparison</option>
                             @foreach ($provinces as $province)
-                                <option value="{{ $province['code'] }}" @selected((string) old('compare_province_code', $selected['compare_province_code'] ?? '') === (string) $province['code'])>{{ $province['name'] }}</option>
+                                <option value="{{ $province['code'] }}" @selected((string) $formValue('compare_province_code') === (string) $province['code'])>{{ $province['name'] }}</option>
                             @endforeach
                         </select>
                     </div>
                     <div class="form-field">
                         <label for="compare_city_code">Comparison city or municipality</label>
-                        <select name="compare_city_code" id="compare_city_code" @disabled(!$compareCities) @required($compareCities)>
+                        <select name="compare_city_code" id="compare_city_code" @disabled(!$compareCities) aria-describedby="compare-city-feedback">
                             <option value="">{{ $compareCities ? 'Choose a city / municipality' : 'Select comparison province first' }}</option>
                             @foreach ($compareCities as $city)
-                                <option value="{{ $city['code'] }}" @selected((string) old('compare_city_code', $selected['compare_city_code'] ?? '') === (string) $city['code'])>{{ $city['name'] }}</option>
+                                <option value="{{ $city['code'] }}" @selected((string) $formValue('compare_city_code') === (string) $city['code'])>{{ $city['name'] }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -189,13 +195,22 @@
                             <div class="panel alternative-panel"><span class="section-kicker">ALTERNATIVE HOURS</span><h3>{{ $alternative['from'] }} – {{ $alternative['to'] }}</h3><p>{{ $selected['schedule_mode'] === 'flexible' ? 'Second-best available schedule' : 'A lower-exposure option if you can change your hours' }}.</p><div class="index-line">Planning index <strong>{{ $alternative['avg_score'] }}/100</strong></div></div>
                         @endif
                         <div class="panel tips-panel"><span class="section-kicker">STALL PREPARATION</span><h3>Before you open</h3><ul>@foreach ($result['advice'] as $tip)<li><span aria-hidden="true">✓</span><span>{{ $tip }}</span></li>@endforeach</ul></div>
-                        <div class="scoring-explain"><strong>How is the planning index calculated?</strong><p>The project uses hourly rain, wind and heat scores (60/25/15 weighting). We consider the average, the worst hour and the share of hours needing preparation. It's a comparison tool, not an official warning.</p></div>
+                        <div class="scoring-explain"><strong>How is the planning index calculated?</strong><p>The project uses hourly rain, wind and heat scores (60/25/15 weighting). The index combines the average (65%), highest hour (25%), and share of flagged hours (10%). Every option in a ranking uses the same rain inputs. Follow official weather advisories.</p>@if (!$result['uses_rain_amount'])<p>Rain chance is the rain input because rainfall amounts were incomplete across the options checked. Available amounts still appear in the table and preparation tips.</p>@endif</div>
                     </aside>
                 </div>
                 @if ($comparison || $compareNotice)
                     <section class="panel compare-results" id="comparison-results" aria-labelledby="comparison-title"><div class="chart-head"><div><span class="section-kicker">WEATHER COMPARISON</span><h3 id="comparison-title">Two places. The same hours.</h3><p>Compare forecast exposure, not possible sales or safety.</p></div></div>
-                        @if ($compareNotice)<div class="notice notice-warning">{{ $compareNotice }}</div>@endif
+                        @if ($compareNotice)<div class="notice notice-warning" role="status">{{ $compareNotice }}</div>@endif
                         @if ($comparison)
+                            @php($scores = $comparison['scores'])
+                            <p class="compare-caption">
+                                @if ($scores['uses_rain_amount'])
+                                    Both comparison scores include rain chance and rainfall amount.
+                                @else
+                                    Both comparison scores use rain chance alone for rain because at least one location has incomplete rainfall amounts.
+                                @endif
+                                These scores cover the same hours and may differ from the schedule index above.
+                            </p>
                             <div class="compare-two">
                                 @foreach ([['name' => $location, 'forecast' => $result], $comparison] as $place)
                                     @php($forecast = $place['forecast'])
@@ -203,7 +218,7 @@
                                         <span>{{ $loop->first ? 'PRIMARY LOCATION' : 'COMPARISON LOCATION' }}</span>
                                         <h4>{{ $place['name'] }}</h4>
                                         <dl class="compare-stats">
-                                            <div><dt>Planning index</dt><dd>{{ $forecast['avg_score'] }}/100</dd></div>
+                                            <div><dt>Comparison index</dt><dd>{{ $loop->first ? $scores['primary'] : $scores['other'] }}/100</dd></div>
                                             <div><dt>Avg. hourly rain chance</dt><dd>{{ $forecast['rain_average'] }}%</dd></div>
                                             <div><dt>Peak wind gust</dt><dd>{{ $forecast['max_gust'] }} km/h</dd></div>
                                             <div><dt>Warmest feels-like</dt><dd>{{ $forecast['max_feels'] }}°C</dd></div>
@@ -212,7 +227,7 @@
                                     </div>
                                 @endforeach
                             </div>
-                            <p class="compare-caption">@if ($result['avg_score'] < $comparison['forecast']['avg_score']) The first place has relatively lower forecast exposure during these hours. @elseif ($result['avg_score'] > $comparison['forecast']['avg_score']) The second place has relatively lower forecast exposure during these hours. @else The places have similar forecast-exposure scores. @endif Always confirm vending permissions and on-site conditions.</p>
+                            <p class="compare-caption">@if ($scores['primary'] < $scores['other']) The first place has relatively lower forecast exposure during these hours. @elseif ($scores['primary'] > $scores['other']) The second place has relatively lower forecast exposure during these hours. @else The places have similar forecast-exposure scores. @endif Always confirm vending permissions and on-site conditions.</p>
                             <section class="compare-hourly" aria-labelledby="comparison-table-title">
                                 @include('pwestowise.hourly-details', ['comparedLocation' => $comparison, 'headingId' => 'comparison-table-title'])
                             </section>

@@ -8,98 +8,95 @@ use RuntimeException;
 
 class OpenMeteoService
 {
-    /**
-     * Resolve a locality NAME supplied by PSGC. Coordinates are never hard-coded.
-     * Refuse ambiguous or conflicting place matches rather than guessing.
-     */
-    public function resolveLocality(string $city, string $province): ?array
+    private const TIMEZONE = 'Asia/Manila';
+
+    private const HOURLY_UNITS = [
+        'time' => 'iso8601',
+        'precipitation_probability' => '%',
+        'precipitation' => 'mm',
+        'wind_gusts_10m' => 'km/h',
+        'apparent_temperature' => '°C',
+    ];
+
+    public function __construct(private readonly ExternalHttp $http) {}
+
+    public function resolveLocality(array $city, array $province): ?array
     {
-        $cleanCity = PsgcService::cleanPlaceName($city);
-        $cleanProvince = PsgcService::cleanPlaceName($province);
+        $searchName = trim(preg_replace('/^(?:(?:city|municipality)\s+of\s+)|\s+city$/i', '', $city['name']));
+        $locality = $this->localityName($searchName);
+        $expectedProvince = $this->provinceName($province['name']);
+        $expectedRegion = $this->regionName($province['region'] ?? '');
+        $cityRegion = $this->regionName($city['region'] ?? '');
+        $region = $cityRegion ?: $expectedRegion;
+        $ncr = $region === 'ncr' || $this->regionName($province['name']) === 'ncr';
 
-        $searchName = preg_replace('/^City\s+of\s+/i', '', $cleanCity);
-        $searchName = trim((string) preg_replace('/\s+City$/i', '', (string) $searchName));
-        $cacheKey = 'geocode:ph:v3:'.sha1($searchName.'|'.$cleanProvince);
+        if (($expectedRegion !== '' && $cityRegion !== '' && $expectedRegion !== $cityRegion)
+            || (! $ncr && isset($city['province']) && $this->provinceName($city['province']) !== $expectedProvince)) {
+            return null;
+        }
 
-        return Cache::remember($cacheKey, now()->addDay(), function () use ($cleanCity, $cleanProvince, $searchName) {
-            $response = ExternalHttp::client()->get(
+        $key = 'geocode:ph:v4:'.sha1(implode('|', [$city['code'], $locality, $province['code'], $expectedProvince, $region]));
+
+        return Cache::remember($key, now()->addDay(), function () use ($searchName, $locality, $expectedProvince, $region, $ncr) {
+            $payload = $this->http->get(
                 rtrim(config('services.open_meteo.geocoding_url'), '/').'/v1/search',
                 ['name' => $searchName, 'count' => 50, 'countryCode' => 'PH']
-            );
-            $response->throw();
-            $results = $response->json('results', []);
-            if (!is_array($results)) {
+            )->json();
+
+            if (! is_array($payload) || isset($payload['error'])
+                || (! array_key_exists('results', $payload) && ! is_numeric($payload['generationtime_ms'] ?? null))) {
                 throw new RuntimeException('The geocoder returned an unexpected response.');
             }
-
-            $normalize = static fn ($value): string => trim((string) preg_replace(
-                '/\s+/',
-                ' ',
-                (string) preg_replace('/[^a-z0-9 ]/i', ' ', strtolower(Str::ascii(PsgcService::cleanPlaceName((string) $value))))
-            ));
-            $stripCity = static fn (string $normalized): string => trim((string) preg_replace(
-                '/^(?:city of )|(?: city)$/',
-                '',
-                $normalized
-            ));
-            $stripProvince = static fn (string $normalized): string => trim((string) preg_replace(
-                '/^(?:province of )|(?: province)$/',
-                '',
-                $normalized
-            ));
-
-            $rawCity = $normalize($cleanCity);
-            $expectedCity = $normalize($searchName);
-            $expectedProvince = $stripProvince($normalize($cleanProvince));
-            // PSGC may call NCR "Metro Manila" while GeoNames uses
-            // "National Capital Region". Match these known aliases only.
-            $provinceAliases = [$expectedProvince];
-            if (in_array($expectedProvince, ['metro manila', 'national capital region', 'ncr', 'metropolitan manila'], true)) {
-                $provinceAliases = ['metro manila', 'national capital region', 'ncr', 'metropolitan manila'];
+            $results = $payload['results'] ?? [];
+            if (! is_array($results) || ! array_is_list($results)) {
+                throw new RuntimeException('The geocoder returned an invalid list of locations.');
             }
 
-            $exactCity = array_values(array_filter($results, static function ($entry) use ($normalize, $stripCity, $rawCity, $expectedCity) {
-                if (!is_array($entry) || ($entry['country_code'] ?? '') !== 'PH'
-                    || !isset($entry['latitude'], $entry['longitude'])) {
-                    return false;
-                }
-                $entryName = $normalize($entry['name'] ?? '');
-
-                return $entryName === $rawCity || $stripCity($entryName) === $expectedCity;
-            }));
-
-            $inProvince = array_values(array_filter($exactCity, static function ($entry) use ($normalize, $stripProvince, $provinceAliases) {
-                foreach (['admin1', 'admin2', 'admin3', 'admin4'] as $level) {
-                    if (isset($entry[$level]) && in_array($stripProvince($normalize($entry[$level])), $provinceAliases, true)) {
-                        return true;
-                    }
+            $matches = [];
+            foreach ($results as $entry) {
+                if (! is_array($entry) || ($entry['country_code'] ?? null) !== 'PH'
+                    || ! in_array($entry['feature_code'] ?? null, ['PPLC', 'PPLA', 'PPLA2', 'PPLA3', 'PPLA4', 'PPL'], true)
+                    || $this->localityName($entry['name'] ?? null) !== $locality
+                    || ! $this->validNumber($entry['latitude'] ?? null, -90, 90)
+                    || ! $this->validNumber($entry['longitude'] ?? null, -180, 180)) {
+                    continue;
                 }
 
-                return false;
-            }));
+                $candidateRegion = $this->regionName($entry['admin1'] ?? null);
+                $candidateProvince = $this->provinceName($entry['admin2'] ?? null);
+                $municipality = $this->localityName($entry['admin3'] ?? null);
 
-            $matches = $inProvince;
-            // Only permit a single candidate without provincial fields. This avoids
-            // silently choosing a wrong same-named town from another province.
-            if (!$matches && count($exactCity) === 1) {
-                $only = $exactCity[0];
-                $hasAdmin = collect(['admin1', 'admin2', 'admin3', 'admin4'])
-                    ->contains(fn ($level) => !empty($only[$level]));
-                if (!$hasAdmin) {
-                    $matches = $exactCity;
+                if ($ncr ? $candidateRegion !== 'ncr' : $candidateProvince !== $expectedProvince) {
+                    continue;
                 }
+                if ($region !== '' && $candidateRegion !== '' && $candidateRegion !== $region) {
+                    continue;
+                }
+                // GeoNames identifies the national capital's admin3 as a city district.
+                $capital = $ncr && $locality === 'manila' && $entry['feature_code'] === 'PPLC';
+                if ($municipality !== '' && $municipality !== $locality && ! $capital) {
+                    continue;
+                }
+                if ($municipality === '' && $entry['feature_code'] === 'PPL') {
+                    continue;
+                }
+                $matches[] = [
+                    'name' => $entry['name'],
+                    'latitude' => $entry['latitude'],
+                    'longitude' => $entry['longitude'],
+                    'municipality_matches' => $municipality === $locality || $capital,
+                ];
             }
 
             if (count($matches) > 1) {
-                $matches = $this->disambiguateMatches($matches, $rawCity, $expectedCity, $normalize, $stripCity);
+                $matches = array_values(array_filter($matches, static fn (array $entry) => $entry['municipality_matches']));
             }
-
             if (count($matches) !== 1) {
                 return null;
             }
 
             return [
-                'name' => (string) $matches[0]['name'],
+                'name' => $matches[0]['name'],
                 'latitude' => (float) $matches[0]['latitude'],
                 'longitude' => (float) $matches[0]['longitude'],
             ];
@@ -108,66 +105,120 @@ class OpenMeteoService
 
     public function hourlyForecast(float $latitude, float $longitude): array
     {
-        $key = 'forecast:v3:'.sha1($latitude.'|'.$longitude.'|Asia/Manila');
+        // The provider's seven-day window rolls over at midnight in Manila.
+        $day = now(self::TIMEZONE)->toDateString();
+        $key = 'forecast:v4:'.sha1($latitude.'|'.$longitude.'|'.$day);
 
         return Cache::remember($key, now()->addMinutes(10), function () use ($latitude, $longitude) {
-            $response = ExternalHttp::client()->get(
+            $payload = $this->http->get(
                 rtrim(config('services.open_meteo.forecast_url'), '/').'/v1/forecast',
                 [
                     'latitude' => $latitude,
                     'longitude' => $longitude,
-                    'hourly' => 'precipitation_probability,precipitation,wind_gusts_10m,apparent_temperature,weather_code,temperature_2m',
-                    'timezone' => 'Asia/Manila',
+                    'hourly' => 'precipitation_probability,precipitation,wind_gusts_10m,apparent_temperature',
+                    'timezone' => self::TIMEZONE,
                     'forecast_days' => 7,
                 ]
-            );
-            $response->throw();
-            $hourly = $response->json('hourly');
-            if (!is_array($hourly) || !isset($hourly['time'], $hourly['precipitation_probability'], $hourly['wind_gusts_10m'], $hourly['apparent_temperature'])
-                || count($hourly['time']) !== count($hourly['precipitation_probability'])
-                || count($hourly['time']) !== count($hourly['wind_gusts_10m'])
-                || count($hourly['time']) !== count($hourly['apparent_temperature'])) {
-                throw new RuntimeException('Weather data is temporarily incomplete.');
-            }
+            )->json();
 
-            return $hourly;
+            return $this->validatedHourly($payload);
         });
     }
 
-    private function disambiguateMatches(
-        array $matches,
-        string $rawCity,
-        string $expectedCity,
-        callable $normalize,
-        callable $stripCity
-    ): array {
-        $narrow = static function (array $items, callable $predicate): array {
-            $filtered = array_values(array_filter($items, $predicate));
+    private function validatedHourly(mixed $payload): array
+    {
+        $hourly = $payload['hourly'] ?? null;
+        $times = $hourly['time'] ?? null;
+        if (! is_array($payload) || ! is_array($hourly) || ! is_array($times) || ! array_is_list($times) || $times === []
+            || ($payload['timezone'] ?? self::TIMEZONE) !== self::TIMEZONE
+            || ($payload['utc_offset_seconds'] ?? 28800) !== 28800) {
+            throw new RuntimeException('Weather data is temporarily incomplete or in an unexpected timezone.');
+        }
 
-            return $filtered !== [] ? $filtered : $items;
+        $previous = '';
+        foreach ($times as $time) {
+            if (! is_string($time) || ! preg_match('/\A(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):00\z/', $time, $parts)
+                || ! checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1]) || $time <= $previous) {
+                throw new RuntimeException('Weather data contains invalid or duplicate hourly timestamps.');
+            }
+            $previous = $time;
+        }
+
+        foreach (self::HOURLY_UNITS as $field => $unit) {
+            if ($field === 'precipitation' && ! array_key_exists($field, $hourly)) {
+                continue;
+            }
+            if (array_key_exists('hourly_units', $payload) && ($payload['hourly_units'][$field] ?? null) !== $unit) {
+                throw new RuntimeException('Weather data uses unexpected measurement units.');
+            }
+            if ($field === 'time') {
+                continue;
+            }
+
+            $values = $hourly[$field] ?? null;
+            if (! is_array($values) || ! array_is_list($values) || count($values) !== count($times)) {
+                throw new RuntimeException('Weather data is temporarily incomplete.');
+            }
+
+            [$minimum, $maximum] = match ($field) {
+                'precipitation_probability' => [0, 100],
+                'apparent_temperature' => [-50, 70],
+                default => [0, INF],
+            };
+            $validCount = 0;
+            foreach ($values as $value) {
+                if ($value === null) {
+                    continue;
+                }
+                if (! $this->validNumber($value, $minimum, $maximum)) {
+                    throw new RuntimeException('Weather data contains an invalid hourly measurement.');
+                }
+                $validCount++;
+            }
+            if ($field !== 'precipitation' && $validCount === 0) {
+                throw new RuntimeException('Weather data is missing a required measurement series.');
+            }
+        }
+
+        return $hourly;
+    }
+
+    private function validNumber(mixed $value, float $minimum, float $maximum): bool
+    {
+        return (is_int($value) || is_float($value)) && is_finite($value)
+            && $value >= $minimum && $value <= $maximum;
+    }
+
+    private function localityName(mixed $value): string
+    {
+        return trim(preg_replace('/^(?:city of |municipality of )| city$/', '', $this->normalize($value)));
+    }
+
+    private function provinceName(mixed $value): string
+    {
+        return trim(preg_replace('/^province of | province$/', '', $this->normalize($value)));
+    }
+
+    private function regionName(mixed $value): string
+    {
+        $name = is_string($value) ? preg_replace('/^Region\s+[A-Z0-9-]+\s*\(([^)]+)\)$/i', '$1', trim($value)) : '';
+
+        return match ($normalized = $this->normalize($name)) {
+            'metro manila', 'national capital region', 'national capital region ncr', 'ncr', 'metropolitan manila' => 'ncr',
+            'cordillera administrative region', 'cordillera administrative region car', 'car' => 'cordillera',
+            'bangsamoro autonomous region in muslim mindanao barmm', 'bangsamoro autonomous region in muslim mindanao',
+            'autonomous region in muslim mindanao', 'barmm' => 'bangsamoro',
+            default => $normalized,
         };
+    }
 
-        // Exclude islands/airports/facilities when populated settlements exist.
-        $matches = $narrow($matches, static fn (array $e) => str_starts_with((string) ($e['feature_code'] ?? ''), 'PPL'));
-        if (count($matches) === 1) {
-            return $matches;
+    private function normalize(mixed $value): string
+    {
+        if (! is_string($value)) {
+            return '';
         }
 
-        // Prefer entries whose municipality/city level (admin3) matches the locality itself.
-        $matches = $narrow($matches, static function (array $e) use ($normalize, $stripCity, $expectedCity) {
-            $admin3 = $stripCity(trim((string) preg_replace('/^municipality of /', '', $normalize($e['admin3'] ?? ''))));
-
-            return $admin3 === $expectedCity;
-        });
-        if (count($matches) === 1) {
-            return $matches;
-        }
-
-        $matches = $narrow($matches, static fn (array $e) => $normalize($e['name'] ?? '') === $rawCity);
-        if (count($matches) === 1) {
-            return $matches;
-        }
-
-        return $narrow($matches, static fn (array $e) => in_array($e['feature_code'] ?? '', ['PPLC', 'PPLA', 'PPLA2', 'PPLA3'], true));
+        return trim(preg_replace('/\s+/', ' ', preg_replace('/[^a-z0-9 ]/', ' ',
+            strtolower(Str::ascii(PsgcService::cleanPlaceName($value))))));
     }
 }

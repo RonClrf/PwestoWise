@@ -23,6 +23,12 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000) and keep the server running.
 
 If a live request fails, check `storage/logs/laravel.log`. If PHP reports a certificate validation error on Windows, set `HTTP_CA_BUNDLE` in `.env` to a trusted CA bundle, or configure `curl.cainfo` in the CLI `php.ini`, then restart the server with TLS verification enabled.
 
+## Run the presentation instance
+
+After building the frontend, stop any Vite development server and run `php scripts/start-presentation.php`. The launcher binds to `127.0.0.1:8000` and disables debug for the server process. Open `/up` to verify the configured cache and session database, then open `/` and load municipalities to check provider access. Verify the serving PHP version before the defense. The Windows runtime recommendation for this audit is [PHP 8.5.13 or a newer security patch on the 8.5 branch](https://www.php.net/releases/8_5_13.php).
+
+Use the [final defense checklist and dated backup](docs/FINAL_DEFENSE_CHECKLIST.md) for the rehearsal. For a shared deployment, configure TLS and Secure session cookies at the actual host and verify both before use.
+
 ## API endpoints and caching
 
 | External endpoint | What the app requests | Cache and reason |
@@ -30,11 +36,11 @@ If a live request fails, check `storage/logs/laravel.log`. If PHP reports a cert
 | `GET https://psgc.cloud/api/v2/provinces` | PSGC province names and codes | **24 hours** for the list. Administrative lists change infrequently. |
 | `GET https://psgc.cloud/api/v2/provinces/{code}/cities-municipalities` | Valid cities and municipalities in the selected province | **24 hours** per province. Changing the selection back can reuse the same list. |
 | `GET https://geocoding-api.open-meteo.com/v1/search` | Philippine candidates for the selected locality name. The server matches the locality and province before using the coordinates. | **24 hours** per matched locality and province. Coordinates for established localities are stable, so repeated plans reuse the match. |
-| `GET https://api.open-meteo.com/v1/forecast` | Seven days of hourly precipitation probability, precipitation, wind gusts, apparent temperature, temperature, and weather codes in Asia/Manila time | **10 minutes** per coordinate pair. Repeat plans can reuse hourly data while the feed refreshes regularly. |
+| `GET https://api.open-meteo.com/v1/forecast` | Seven days of hourly precipitation probability, precipitation, wind gusts, and apparent temperature in Asia/Manila time | **10 minutes** per coordinate pair and Manila date. Repeat plans can reuse hourly data while the feed refreshes regularly. |
 
 The browser loads `GET /`, fetches locality choices from `GET /locations/{province}/cities`, and submits the form to `POST /plan`. The Laravel routes use the upstream data caches listed above. Provider errors can be retried on the next request.
 
-The planner weights rain, gusts, and feels-like heat at 60%, 25%, and 15% per hour. The schedule index combines the average hourly score, the highest hourly score, and the share of hours above the preparation thresholds. A lower score means less relative weather exposure under the project's rules. For flexible hours, the planner ranks windows that cover the full requested duration. Follow official weather advisories for severe conditions.
+The planner weights rain, gusts, and feels-like heat at 60%, 25%, and 15% per hour. The schedule index combines the average hourly score (65%), the highest hourly score (25%), and the share of flagged hours (10%). A lower score means less relative forecast exposure under the project's rules. The planner ranks complete shifts and uses the same rain inputs for all candidate windows or both places in a comparison. When rainfall amount is incomplete, the ranking uses rain chance for all options while retaining available amounts in the hourly table and preparation guidance. Follow official weather advisories for severe conditions.
 
 ## Run the tests offline
 

@@ -2,23 +2,53 @@
 
 namespace App\Services;
 
-use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
+use RuntimeException;
 
 class ExternalHttp
 {
-    /**
-     * Build a JSON HTTP client with TLS verification enabled, falling back to
-     * standard system CA bundles on Windows when php.ini leaves curl.cainfo unset.
-     */
-    public static function client(int $timeout = 8): PendingRequest
-    {
-        $request = Http::acceptJson()->timeout($timeout);
-        $caBundle = self::resolveCaBundle();
+    private ?float $deadline = null;
 
-        return $caBundle !== null
-            ? $request->withOptions(['verify' => $caBundle])
-            : $request;
+    /**
+     * Share an outbound time budget across the location and weather services.
+     */
+    public function get(string $url, array $query = []): Response
+    {
+        $this->deadline ??= microtime(true) + 14;
+        $caBundle = self::resolveCaBundle();
+        $options = $caBundle !== null ? ['verify' => $caBundle] : [];
+
+        for ($attempt = 1; $attempt <= 2; $attempt++) {
+            $remaining = $this->deadline - microtime(true);
+            if ($remaining < 0.25) {
+                throw new RuntimeException('The weather and location service time budget expired.');
+            }
+            try {
+                $response = Http::acceptJson()
+                    ->withOptions($options)
+                    ->connectTimeout(min(2, $remaining))
+                    ->timeout(min(4, $remaining))
+                    ->get($url, $query);
+            } catch (ConnectionException) {
+                if ($attempt === 2) {
+                    throw new RuntimeException('Could not connect to the forecast or location provider.');
+                }
+                continue;
+            }
+
+            if ($response->successful()) {
+                return $response;
+            }
+            if ($attempt === 2 || ! in_array($response->status(), [502, 503, 504], true)
+                || $response->header('Retry-After') !== '') {
+                throw new RuntimeException('A forecast or location provider returned HTTP '.$response->status().'.');
+            }
+            usleep(100_000);
+        }
+
+        throw new RuntimeException('The forecast or location request could not be completed.');
     }
 
     private static function resolveCaBundle(): ?string

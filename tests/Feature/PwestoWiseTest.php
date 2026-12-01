@@ -52,11 +52,11 @@ class PwestoWiseTest extends TestCase
         ];
     }
 
-    private function fakeServices(bool $failForecast = false, bool $missingHourly = false): void
+    private function fakeServices(bool $failForecast = false, bool $missingHourly = false, bool $failComparison = false, ?array $hourly = null): void
     {
-        $hourly = $this->hourly();
+        $hourly ??= $this->hourly();
         if ($missingHourly) array_pop($hourly['time']);
-        Http::fake(function (Request $request) use ($hourly, $failForecast) {
+        Http::fake(function (Request $request) use ($hourly, $failForecast, $failComparison) {
             $url = $request->url();
             if (str_contains($url, 'psgc.cloud/api/v2/provinces/0209/cities-municipalities')) {
                 return Http::response($this->cities(), 200);
@@ -72,6 +72,7 @@ class PwestoWiseTest extends TestCase
                 return Http::response(['results' => [[
                     'name' => $name,
                     'country_code' => 'PH',
+                    'feature_code' => 'PPLA3',
                     'admin2' => $name === 'Ilagan' ? 'Isabela' : 'Cagayan',
                     'latitude' => match ($name) {
                         'Ilagan' => 17.15,
@@ -83,7 +84,11 @@ class PwestoWiseTest extends TestCase
             }
             if (str_contains($url, 'api.open-meteo.com/v1/forecast')) {
                 if (in_array((float) ($request->data()['latitude'] ?? 0), [17.15, 17.65], true)) {
+                    if ($failComparison) {
+                        return Http::response(['error' => 'Down'], 503);
+                    }
                     $hourly['precipitation_probability'][8] = 91;
+                    $hourly['precipitation'] ??= array_fill(0, count($hourly['time']), null);
                     $hourly['precipitation'][8] = 6.2;
                     $hourly['wind_gusts_10m'][8] = 57;
                     $hourly['apparent_temperature'][7] = 40.5;
@@ -198,6 +203,70 @@ class PwestoWiseTest extends TestCase
             ->assertSee('Your main forecast is ready.')
             ->assertDontSee('Hourly weather comparison');
         Http::assertNotSent(fn (Request $r) => str_contains($r->url(), '/provinces/0308/cities-municipalities'));
+    }
+
+    public function test_report_survives_invalid_and_duplicate_optional_comparisons(): void
+    {
+        $this->fakeServices();
+
+        foreach ([
+            ['compare_province_code' => ['0231'], 'compare_city_code' => '023114000'],
+            ['compare_city_code' => '021501000'],
+            ['compare_city_code' => 'invalid city'],
+        ] as $optional) {
+            $this->post('/plan', $this->input($optional))->assertOk()
+                ->assertSee('Hourly weather details')
+                ->assertSee('Choose a valid, different municipality to compare.')
+                ->assertDontSee('Hourly weather comparison');
+        }
+        Http::assertSentCount(4);
+    }
+
+    public function test_report_survives_a_comparison_only_provider_outage(): void
+    {
+        $this->fakeServices(failComparison: true);
+        $this->post('/plan', $this->input([
+            'compare_province_code' => '0308', 'compare_city_code' => '023114000',
+        ]))->assertOk()
+            ->assertSee('Hourly weather details')
+            ->assertSee('Comparison weather is temporarily unavailable.')
+            ->assertDontSee('Hourly weather comparison');
+    }
+
+    public function test_the_current_hour_is_available_to_fixed_alternatives_at_an_exact_hour(): void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-01T07:00:00+08:00'));
+        $hourly = $this->hourly();
+        $hourly['time'] = str_replace('2026-12-02', '2026-12-01', $hourly['time']);
+        $hourly['precipitation_probability'] = array_fill(0, 24, 95);
+        array_splice($hourly['precipitation_probability'], 8, 8, array_fill(0, 8, 5));
+        $hourly['wind_gusts_10m'] = array_fill(0, 24, 10);
+        $hourly['apparent_temperature'] = array_fill(0, 24, 28);
+        $this->fakeServices(hourly: $hourly);
+        $input = $this->input(['market_date' => '2026-12-01', 'open_hour' => 12, 'close_hour' => 20]);
+
+        $this->post('/plan', $input)->assertOk()
+            ->assertViewHas('alternative', fn (array $window) => $window['from'] === '07:00' && $window['to'] === '15:00');
+
+        $this->travel(1)->minutes();
+        $this->post('/plan', $input)->assertOk()
+            ->assertViewHas('alternative', fn (array $window) => $window['from'] === '08:00');
+        $this->postJson('/plan', array_replace($input, ['open_hour' => 7, 'close_hour' => 15]))
+            ->assertUnprocessable()->assertJsonValidationErrors('open_hour');
+    }
+
+    public function test_the_last_day_of_the_manila_forecast_contains_the_requested_eight_hours(): void
+    {
+        $this->travelTo(\Carbon\Carbon::parse('2026-12-01T00:02:00+08:00'));
+        $hourly = $this->hourly();
+        $hourly['time'] = str_replace('2026-12-02', '2026-12-07', $hourly['time']);
+        $this->fakeServices(hourly: $hourly);
+
+        $this->post('/plan', $this->input(['market_date' => '2026-12-07', 'close_hour' => 15]))
+            ->assertOk()->assertViewHas('result', fn (array $window) => $window['duration'] === 8);
+
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), '/v1/forecast')
+            && $request->data()['timezone'] === 'Asia/Manila' && (int) $request->data()['forecast_days'] === 7);
     }
 
     public function test_comparison_city_must_belong_to_its_own_province(): void
@@ -426,8 +495,9 @@ class PwestoWiseTest extends TestCase
             }
             if (str_contains($url, '/v1/search')) {
                 return Http::response(['results' => [[
-                    'name' => 'Manila', 'country_code' => 'PH',
+                    'name' => 'Manila', 'country_code' => 'PH', 'feature_code' => 'PPLC',
                     'admin1' => 'National Capital Region',
+                    'admin2' => 'Capital District', 'admin3' => 'Santa Cruz',
                     'latitude' => 14.6, 'longitude' => 120.98,
                 ]]], 200);
             }
